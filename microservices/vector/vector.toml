@@ -1,0 +1,89 @@
+# Vector configuration for collecting logs from Docker containers
+
+[api]
+enabled = true
+address = "0.0.0.0:8686"
+
+# Source: Docker container logs
+[sources.docker_logs]
+type = "docker_logs"
+docker_host = "unix:///var/run/docker.sock"
+
+# Include only specific containers
+include_containers = [
+  "security",
+  "uploader", 
+  "storage",
+  "gateway",
+  "elasticsearch",
+  "kibana"
+]
+
+# Transform: Parse and enrich logs
+[transforms.parse_logs]
+type = "remap"
+inputs = ["docker_logs"]
+source = '''
+  .timestamp = now()
+  .service = .container_name
+  .environment = "production"
+  
+  # Parse JSON logs if possible
+  if is_string(.message) {
+    parsed, err = parse_json(.message)
+    if err == null {
+      . = merge(., parsed) ?? .
+    }
+  }
+  
+  # Add log level if not present
+  if !exists(.level) {
+    .level = "info"
+  }
+'''
+
+# Transform: Add labels
+[transforms.add_labels]
+type = "remap"
+inputs = ["parse_logs"]
+source = '''
+  .labels.container_id = .container_id
+  .labels.container_name = .container_name
+  .labels.image = .image
+  .labels.stream = .stream
+'''
+
+# Sink: Send to ElasticSearch
+[sinks.elasticsearch]
+type = "elasticsearch"
+inputs = ["add_labels"]
+endpoints = ["http://elasticsearch:9200"]
+
+# No authentication needed (security disabled for dev environment)
+
+# Index configuration
+bulk.index = "logs-%Y.%m.%d"
+
+# Data stream mode for better performance
+mode = "data_stream"
+data_stream.type = "logs"
+data_stream.dataset = "docker"
+data_stream.namespace = "default"
+
+# Compression
+compression = "gzip"
+
+# Health check
+healthcheck.enabled = true
+
+# Buffer configuration
+buffer.type = "memory"
+buffer.max_events = 500
+buffer.when_full = "block"
+
+# Batch settings
+batch.max_bytes = 10485760  # 10MB
+batch.timeout_secs = 5
+
+# Encoding
+encoding.only_fields = ["@timestamp", "message", "service", "container_name", "container_id", "image", "stream", "level", "environment", "labels"]
